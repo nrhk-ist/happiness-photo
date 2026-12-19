@@ -6,5 +6,13 @@
     "scope": "poc",
     "status": "complete",
     "request": "14c2f42f"
+  },
+  {
+    "uuid": "01a27f87-c60e-74b8-af89-780e26e93a38",
+    "slug": "aws-deploy",
+    "dirName": "261216-aws-deploy",
+    "scope": "infra",
+    "status": "in-flight",
+    "request": "4bb77b39"
   }
 ]

@@ -1,0 +1,205 @@
+# 最初の準備のスタック HappinessPhotoGitHubOidc（東京。人が setup.sh で一度だけ配る）
+# FR4.1、NFR4.7、NFR4.8：
+# - GitHub の OIDC の ID プロバイダー（アカウントにまだなければ作る）
+# - 配る用のロール happiness-photo-github-deploy（main への push からだけ借りられる）
+# - CloudFormation の実行の管理ポリシー happiness-photo-cfn-exec
+#   （cdk bootstrap の --cloudformation-execution-policies に渡す。このアプリが使うサービスに限る）
+# 部品の S3 への書き込みと CloudFront の無効化は、ここでは許さない。
+# アプリのスタック（infra/lib/app-stack.js）が、その S3 とその配信だけを名前で許すポリシーを付ける（R-01）。
+AWSTemplateFormatVersion: '2010-09-09'
+Description: happiness-photo - GitHub Actions OIDC provider, deploy role and CloudFormation execution policy
+
+Parameters:
+  GitHubRepo:
+    Type: String
+    Default: nrhk-ist/happiness-photo
+    Description: 配る用のロールを借りられる GitHub のリポジトリ（owner/name）
+  HostedZoneId:
+    Type: String
+    AllowedPattern: '^Z[A-Z0-9]+$'
+    Description: Route 53 の ntalab.foo のホストゾーンの ID（レコードの変更をこのゾーンだけに限る）
+  CreateOidcProvider:
+    Type: String
+    AllowedValues: ['true', 'false']
+    Default: 'true'
+    Description: GitHub の OIDC の ID プロバイダーをこのスタックで作るか（アカウントにすでにあれば false）
+  ExistingOidcProviderArn:
+    Type: String
+    Default: ''
+    Description: CreateOidcProvider が false のときに使う、既存の ID プロバイダーの ARN
+
+Conditions:
+  CreateProvider: !Equals [!Ref CreateOidcProvider, 'true']
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      ThumbprintList:
+        - 6938fd4d98bab03faadb97b34396831e3780aea1
+        - 1c58a3a8518e8759bf075b76b750d4f2df264fcd
+      Tags:
+        - Key: Project
+          Value: happiness-photo
+
+  DeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: happiness-photo-github-deploy
+      # IAM の Description は日本語を受け付けないので英語にする
+      Description: happiness-photo deploy role assumed by GitHub Actions (push to main) via OIDC
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !If [CreateProvider, !Ref GitHubOidcProvider, !Ref ExistingOidcProviderArn]
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubRepo}:ref:refs/heads/main
+      Policies:
+        - PolicyName: happiness-photo-deploy-base
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              # cdk deploy は、cdk bootstrap が作ったロールを借りて配る
+              - Sid: AssumeCdkBootstrapRoles
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/cdk-hnb659fds-*
+              # 部品の S3 の名前と配信の ID を、スタックの出力から読む
+              - Sid: ReadStackOutputs
+                Effect: Allow
+                Action: cloudformation:DescribeStacks
+                Resource: !Sub arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/HappinessPhoto*/*
+      Tags:
+        - Key: Project
+          Value: happiness-photo
+
+  CfnExecPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: happiness-photo-cfn-exec
+      Description: CloudFormation execution policy for happiness-photo (passed to cdk bootstrap)
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFormation
+            Effect: Allow
+            Action: cloudformation:*
+            Resource: !Sub arn:${AWS::Partition}:cloudformation:*:${AWS::AccountId}:stack/HappinessPhoto*/*
+          # CDK が付ける S3 の名前は、スタックの名前の小文字で始まる
+          - Sid: S3AppBuckets
+            Effect: Allow
+            Action: s3:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::happinessphoto*
+              - !Sub arn:${AWS::Partition}:s3:::happinessphoto*/*
+          # Lambda のコードを cdk bootstrap の S3 から読む
+          - Sid: ReadCdkAssets
+            Effect: Allow
+            Action:
+              - s3:GetObject*
+              - s3:GetBucket*
+              - s3:List*
+            Resource:
+              - !Sub arn:${AWS::Partition}:s3:::cdk-hnb659fds-assets-${AWS::AccountId}-*
+              - !Sub arn:${AWS::Partition}:s3:::cdk-hnb659fds-assets-${AWS::AccountId}-*/*
+          - Sid: DynamoDB
+            Effect: Allow
+            Action: dynamodb:*
+            Resource: !Sub arn:${AWS::Partition}:dynamodb:*:${AWS::AccountId}:table/HappinessPhoto*
+          - Sid: Lambda
+            Effect: Allow
+            Action: lambda:*
+            Resource: !Sub arn:${AWS::Partition}:lambda:*:${AWS::AccountId}:function:HappinessPhoto*
+          # HTTP API、CloudFront、ACM は ID が AWS で決まるので、名前で絞れない
+          - Sid: ApiGateway
+            Effect: Allow
+            Action: apigateway:*
+            Resource: !Sub arn:${AWS::Partition}:apigateway:*::/*
+          - Sid: CloudFrontAndCertificate
+            Effect: Allow
+            Action:
+              - cloudfront:*
+              - acm:*
+            Resource: '*'
+          - Sid: Route53ThisZone
+            Effect: Allow
+            Action:
+              - route53:ChangeResourceRecordSets
+              - route53:ListResourceRecordSets
+              - route53:GetHostedZone
+            Resource: !Sub arn:${AWS::Partition}:route53:::hostedzone/${HostedZoneId}
+          - Sid: Route53Changes
+            Effect: Allow
+            Action: route53:GetChange
+            Resource: !Sub arn:${AWS::Partition}:route53:::change/*
+          # このアプリのロール（CDK が付ける名前はスタックの名前で始まる）だけ
+          - Sid: IamAppRoles
+            Effect: Allow
+            Action:
+              - iam:CreateRole
+              - iam:DeleteRole
+              - iam:GetRole
+              - iam:UpdateRole
+              - iam:UpdateAssumeRolePolicy
+              - iam:TagRole
+              - iam:UntagRole
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+              - iam:AttachRolePolicy
+              - iam:DetachRolePolicy
+              - iam:ListRolePolicies
+              - iam:ListAttachedRolePolicies
+              - iam:PassRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/HappinessPhoto*
+          # 配る用のロールに、部品の S3 とその配信だけを許すポリシーを付け外しする（R-01）
+          - Sid: IamDeployRolePolicy
+            Effect: Allow
+            Action:
+              - iam:GetRole
+              - iam:PutRolePolicy
+              - iam:DeleteRolePolicy
+              - iam:GetRolePolicy
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/happiness-photo-github-deploy
+          - Sid: Logs
+            Effect: Allow
+            Action: logs:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:HappinessPhoto*
+              - !Sub arn:${AWS::Partition}:logs:*:${AWS::AccountId}:log-group:/aws/lambda/HappinessPhoto*
+          - Sid: LogsDescribe
+            Effect: Allow
+            Action: logs:DescribeLogGroups
+            Resource: '*'
+          - Sid: Budgets
+            Effect: Allow
+            Action: budgets:*
+            Resource: !Sub arn:${AWS::Partition}:budgets::${AWS::AccountId}:budget/*
+          # 配るときに SSM の値（予算の宛先、cdk bootstrap の版）を参照する。書き込みはしない
+          - Sid: SsmRead
+            Effect: Allow
+            Action:
+              - ssm:GetParameter
+              - ssm:GetParameters
+            Resource:
+              - !Sub arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/happiness-photo/*
+              - !Sub arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/cdk-bootstrap/*
+              - !Sub arn:${AWS::Partition}:ssm:*:${AWS::AccountId}:parameter/cdk/exports/HappinessPhoto*
+
+Outputs:
+  DeployRoleArn:
+    Description: GitHub の変数 AWS_DEPLOY_ROLE_ARN に入れる値
+    Value: !GetAtt DeployRole.Arn
+  CfnExecPolicyArn:
+    Description: cdk bootstrap の --cloudformation-execution-policies に渡す値
+    Value: !Ref CfnExecPolicy

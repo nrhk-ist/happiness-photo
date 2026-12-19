@@ -32,3 +32,5 @@ aidlc/diagnostics/
 # アプリ
 node_modules/
 dist-mock/
+infra/cdk.out/
+.lambda-build/

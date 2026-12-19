@@ -1,0 +1,47 @@
+# pull request と main への push で、テストとカバレッジと構成のテストを動かす（NFR5.1、FR4.2）
+# AWS には入らない。「AWS に配る」ワークフローからも最初の段階として呼ばれる。
+name: テスト
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+    inputs:
+      ref:
+        description: テストするコミット（空ならこの実行のコミット）
+        type: string
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: テスト
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            infra/package-lock.json
+      - name: アプリの依存を入れる
+        run: npm ci
+      - name: アプリのテスト
+        run: npm test
+      - name: server/ の行カバレッジ（80% を下回ると失敗）
+        run: node --test --experimental-test-coverage --test-coverage-include='server/**' --test-coverage-lines=80 "test/**/*.test.js"
+      - name: 構成の依存を入れる
+        run: npm ci --prefix infra
+      - name: 構成のテスト（CDK のテンプレート）
+        run: node --test infra/test/stacks.test.js
+      - name: 構成を合成する（テスト用の値。AWS には入らない）
+        working-directory: infra
+        run: npx cdk synth --quiet -c account=123456789012 -c hostedZoneId=Z0123456789TESTZONE -c lambdaBuildDir=test/fixtures/lambda

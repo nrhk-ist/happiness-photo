@@ -3,6 +3,8 @@
 // - 画像は <dataDir>/photos/<id>.jpg に保存する
 // - 記録の一覧は <dataDir>/photos.json に、一時ファイルへ書いてから置き換える
 // - 書き込みは1件ずつ順番に行う
+// つなぎ口（AWS の置き場と同じ。すべて非同期）:
+//   add({ team, score, image }) / list({ after }) / get(id) / readImage(record)
 import { mkdir, readFile, writeFile, rename, unlink } from 'node:fs/promises';
 import path from 'node:path';
 
@@ -70,19 +72,24 @@ export async function createStore({ dataDir }) {
     });
   }
 
-  function list({ after } = {}) {
+  // 一覧と取得は、AWS の置き場（server/aws-store.js）と同じ形にするため非同期にする
+  async function list({ after } = {}) {
     const afterId = Number.isInteger(after) ? after : 0;
     return records.filter((r) => r.id > afterId).map((r) => ({ ...r }));
   }
 
-  function get(id) {
+  async function get(id) {
     const r = records.find((x) => x.id === id);
     return r ? { ...r } : null;
   }
 
-  function filePathOf(record) {
-    return path.join(photosDir, record.file);
+  // 画像のバイトを返す（1周目の filePathOf の代わり。S3 でも同じ形で読めるように）
+  async function readImage(record) {
+    if (!record || typeof record.file !== 'string' || record.file !== path.basename(record.file)) {
+      throw new Error('readImage: 記録のファイル名が正しくありません');
+    }
+    return readFile(path.join(photosDir, record.file));
   }
 
-  return { add, list, get, filePathOf };
+  return { add, list, get, readImage };
 }

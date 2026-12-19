@@ -12,7 +12,11 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PUBLIC_DIR = path.join(ROOT, 'public');
 const FACE_API_DIR = path.join(ROOT, 'node_modules', '@vladmandic', 'face-api');
 
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+// 元の画像は 4MB まで。base64 にすると約 5.6MB で、JSON 全体の上限 5.8MB と
+// Lambda の本文の上限 6MB に収まる（NFR2.1、performance-design.md）
+export const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+const JSON_BODY_LIMIT = '5.8mb';
+const TOO_LARGE_MESSAGE = '画像が大きすぎます（4MB まで）';
 const JPEG_DATA_URL_PREFIX = 'data:image/jpeg;base64,';
 
 // 鍵が違うときなどに返す 404。鍵が正しいかどうかは区別できないようにする。
@@ -71,7 +75,7 @@ function decodeJpegDataUrl(image) {
   }
   const bytes = Buffer.from(base64, 'base64');
   if (bytes.length > MAX_IMAGE_BYTES) {
-    throw new BadRequest('画像が大きすぎます（5MB まで）');
+    throw new BadRequest(TOO_LARGE_MESSAGE);
   }
   if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff) {
     throw new BadRequest('画像が JPEG ではありません');
@@ -79,18 +83,54 @@ function decodeJpegDataUrl(image) {
   return bytes;
 }
 
-function baseUrl(req) {
+// QR と URL の元。publicBaseUrl があればそれ（AWS では CloudFront と API Gateway を通るので、
+// 受け取る Host が自分のドメインにならない）、なければ1周目どおり受け取った Host から作る
+function baseUrl(req, publicBaseUrl) {
+  if (publicBaseUrl) return publicBaseUrl;
   return `${req.protocol}://${req.get('host')}`;
+}
+
+function normalizePublicBaseUrl(value) {
+  if (value === undefined || value === null || value === '') return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`PUBLIC_BASE_URL が URL の形ではありません: ${value}`);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw new Error(`PUBLIC_BASE_URL は http か https にしてください: ${value}`);
+  }
+  if (url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
+    throw new Error(`PUBLIC_BASE_URL にはパスを付けないでください: ${value}`);
+  }
+  return url.origin;
 }
 
 // async の route のエラーを error ハンドラーへ渡す
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
-export async function createApp({ eventKey, dataDir, configDir = path.join(ROOT, 'config') }) {
+// store: 置き場（add / list / get / readImage。すべて非同期）。
+//        渡されなければ1周目どおり手元の data/ に置く（createStore({ dataDir })）。
+//        AWS では server/lambda.js が S3 と DynamoDB の置き場（server/aws-store.js）を渡す。
+// publicBaseUrl: QR と URL の元（例 https://photo.ntalab.foo）。なければ受け取った Host から作る。
+// healthCheck:   渡されたときだけ GET /api/healthz を足す（鍵なし。{"ok":true} だけを返す）。
+export async function createApp({
+  eventKey,
+  dataDir,
+  configDir = path.join(ROOT, 'config'),
+  store: givenStore,
+  publicBaseUrl: givenPublicBaseUrl,
+  healthCheck,
+}) {
   if (typeof eventKey !== 'string' || eventKey.length < 16) {
     throw new Error('EVENT_KEY は16文字以上にしてください');
   }
-  const store = await createStore({ dataDir });
+  if (healthCheck !== undefined && typeof healthCheck !== 'function') {
+    throw new Error('healthCheck は関数にしてください');
+  }
+  const publicBaseUrl = normalizePublicBaseUrl(givenPublicBaseUrl);
+  const store = givenStore || await createStore({ dataDir });
   const app = express();
   app.disable('x-powered-by');
   // ホスティング先の前段（HTTPS）の後ろで動いても、正しい URL を QR にするため
@@ -125,10 +165,20 @@ export async function createApp({ eventKey, dataDir, configDir = path.join(ROOT,
   app.get('/e/:key/board', requireKey, sendPage('board.html'));
   app.get('/e/:key/qr', requireKey, sendPage('qr.html'));
 
+  // ---- 動いているかの確かめ（鍵なし。配ったあとのスモークテスト用）----
+  // 返すのは {"ok":true} だけで、鍵も記録も写真も返さない（reliability-design.md）
+  if (healthCheck) {
+    app.get('/api/healthz', wrap(async (_req, res) => {
+      await healthCheck();
+      res.set('Cache-Control', 'no-store');
+      res.json({ ok: true });
+    }));
+  }
+
   // ---- API ----
   const api = express.Router({ mergeParams: true });
   api.use(requireKey);
-  api.use(express.json({ limit: '8mb' }));
+  api.use(express.json({ limit: JSON_BODY_LIMIT }));
 
   api.get('/config', wrap(async (_req, res) => {
     const [teams, tiers] = await Promise.all([loadTeams(configDir), loadGlow(configDir)]);
@@ -151,29 +201,31 @@ export async function createApp({ eventKey, dataDir, configDir = path.join(ROOT,
     res.status(201).json({ photo });
   }));
 
-  api.get('/photos', (req, res, next) => {
+  api.get('/photos', wrap(async (req, res) => {
     let after = 0;
     if (req.query.after !== undefined) {
       after = parseIntStrict(req.query.after);
-      if (Number.isNaN(after)) return next(new BadRequest('after は 0 以上の整数にしてください'));
+      if (Number.isNaN(after)) throw new BadRequest('after は 0 以上の整数にしてください');
     }
+    const photos = await store.list({ after });
     res.set('Cache-Control', 'no-store');
-    res.json({ photos: store.list({ after }) });
-  });
+    res.json({ photos });
+  }));
 
-  api.get('/photos/:id.jpg', (req, res, next) => {
+  api.get('/photos/:id.jpg', wrap(async (req, res) => {
     const id = parseIntStrict(req.params.id);
-    const photo = Number.isNaN(id) ? null : store.get(id);
-    if (!photo) return next(new NotFound());
+    const photo = Number.isNaN(id) ? null : await store.get(id);
+    if (!photo) throw new NotFound();
+    const image = await store.readImage(photo);
+    // 家族の写真なので、途中のキャッシュにもブラウザのキャッシュにも残さない（NFR4.6）
+    res.set('Cache-Control', 'private, no-store');
     res.type('image/jpeg');
-    res.sendFile(store.filePathOf(photo), (err) => {
-      if (err) next(err);
-    });
-  });
+    res.send(image);
+  }));
 
   api.get('/qr', wrap(async (req, res) => {
     const teams = await loadTeams(configDir);
-    const base = baseUrl(req);
+    const base = baseUrl(req, publicBaseUrl);
     const key = encodeURIComponent(eventKey);
     const items = await Promise.all(teams.map(async (t) => {
       const url = `${base}/e/${key}/team/${t.id}`;
@@ -198,7 +250,7 @@ export async function createApp({ eventKey, dataDir, configDir = path.join(ROOT,
       return res.status(400).json({ error: err.reason });
     }
     if (err && err.type === 'entity.too.large') {
-      return res.status(400).json({ error: '画像が大きすぎます（5MB まで）' });
+      return res.status(400).json({ error: TOO_LARGE_MESSAGE });
     }
     if (err && err.type === 'entity.parse.failed') {
       return res.status(400).json({ error: '送るデータの形が正しくありません' });

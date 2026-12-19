@@ -39,6 +39,8 @@
 
 <!-- Project-specific specialisation. -->
 
+- コードの書き方のチェック（Prettier や ESLint などのフォーマッタ・リンター）は、次の AI-DLC の作業で導入する。 (learned 2026-12-19) <!-- cid:261216-aws-deploy:practices-discovery:0bf07b54ac3841bb931302c437fee0561df018587b27b9764cc829c91ae26437 -->
+
 ## Tech Stack
 
 <!-- Technology choices locked for this project. -->
@@ -58,14 +60,21 @@
 <!-- Format: - NEVER [behavior] (affirmed [date]) -->
 <!-- Example: - NEVER throw exceptions across service layer boundaries (affirmed 2026-05-17) -->
 
+- NEVER AWS の鍵や秘密の値をリポジトリに書かない。 (affirmed 2026-12-19)
+
 ## Mandated
 
 <!-- Populated by practices-discovery affirmation gate. -->
 <!-- Format: - ALWAYS [behavior] (affirmed [date]) -->
 <!-- Example: - ALWAYS use Result<T,E> for fallible operations in service layer (affirmed 2026-05-17) -->
 
+- ALWAYS GitHub Actions から AWS へ配るときは、OIDC で借りた IAM ロールを使う。 (affirmed 2026-12-19)
+
+- ALWAYS `main` への変更は pull request を通して取り込む。 (affirmed 2026-12-19)
+
 ## Corrections
 
 <!-- Project-specific corrections from human feedback. -->
 <!-- Format: NEVER/ALWAYS [behavior] (learned [date]) -->
 - レビューの指摘のうち、作りながら調整しても困らないものはリスクとして許容し、人に聞かずに先に進む。承認の場面そのものは、これまでどおり人に確かめる。 (learned 2026-12-16) <!-- cid:261216-happiness-photo-app:code-generation:15e80c9d0b0082acef2a380dc51da2ece7b070fa1aa7f241aadd69c827bd88c1 -->
+- 技術的に答えが一つに決まる問いは、人に聞かずに決めて理由を質問ファイルに書く。人に聞くのは、本人の環境や好みで答えが変わることと、承認の場面だけにする。 (learned 2026-12-19) <!-- cid:261216-aws-deploy:nfr-design:1009ea6d28c5bc8885841a0b6ddd6433cbeaf82eec1b5de300a8247498b9458e -->

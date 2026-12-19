@@ -1,0 +1,22 @@
+{
+  "name": "happiness-photo-infra",
+  "version": "0.1.0",
+  "private": true,
+  "description": "幸せ度フォトの AWS の構成（CDK）。アプリの package.json とは分け、Lambda に CDK が入らないようにする",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "test": "node --test test/stacks.test.js",
+    "synth": "cdk synth",
+    "cdk": "cdk"
+  },
+  "dependencies": {
+    "aws-cdk-lib": "^2.279.0",
+    "constructs": "^10.8.1"
+  },
+  "devDependencies": {
+    "aws-cdk": "^2.1151.0"
+  }
+}
